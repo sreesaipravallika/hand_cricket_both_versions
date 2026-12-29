@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hand Cricket</title>
+<style>
+  body { font-family: sans-serif; text-align: center; margin: 10px; }
+  #cam { position: relative; width: 360px; max-width: 100%; margin: auto; }
+  video { display: block; width: 100%; transform: scaleX(-1); }
+  #draw { position: absolute; inset: 0; width: 100%; height: 100%; transform: scaleX(-1); }
+  button, input { font-size: 16px; padding: 8px; margin: 3px; }
+  #board { display: flex; justify-content: center; gap: 30px; margin: 8px; }
+  #board b { display: block; font-size: 40px; }
+  #winner { font-size: 30px; font-weight: bold; color: green; }
+</style>
+</head>
+<body>
+<h2>Hand Cricket</h2>
+<input id="room" placeholder="Room code">
+<button id="join" disabled>Join</button>
+<div id="board">
+  <div>You<b id="mine">0</b></div>
+  <div>Friend<b id="theirs">0</b></div>
+</div>
+<div id="winner"></div>
+<div id="cam">
+  <video id="video" autoplay playsinline muted></video>
+  <canvas id="draw"></canvas>
+</div>
+<button id="ready" disabled>Ready</button>
+<p id="live">Loading hand model...</p>
+<h3 id="info">Connecting to server...</h3>
+<p id="score"></p>
+
+<script>
+  // Show any JavaScript error on the page
+  window.onerror = (msg, src, line) =>
+    document.getElementById("info").textContent = "Error: " + msg + " (line " + line + ")";
+</script>
+<script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const socket = io();
+const video = $("video");
+const canvas = $("draw");
+const draw = canvas.getContext("2d");
+let landmarker = null, joined = false, current = 0;
+let history = [], lastFrame = -1;
+
+// ---------- Connection and rooms ----------
+socket.on("connect", () => {
+  joined = false;
+  $("join").disabled = false;
+  $("ready").disabled = true;
+  $("info").textContent = "Connected. Enter a room code and press Join.";
+});
+socket.on("connect_error", e => $("info").textContent = "Not connected: " + e.message);
+
+$("join").onclick = () => {
+  const room = $("room").value.trim();
+  if (!room) return $("info").textContent = "Type a room code first.";
+  socket.emit("join", { room });
+};
+socket.on("joined", () => {
+  joined = true;
+  $("join").disabled = true;
+  $("ready").disabled = !landmarker;
+});
+socket.on("info", text => $("info").textContent = text);
+
+$("ready").onclick = () => {
+  $("ready").disabled = true;
+  $("info").textContent = "Waiting for friend...";
+  socket.emit("ready");
+};
+
+// ---------- Camera (small size = faster) ----------
+if (navigator.mediaDevices) {
+  navigator.mediaDevices.getUserMedia({
+    video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } }
+  }).then(stream => video.srcObject = stream)
+    .catch(() => $("live").textContent = "Camera blocked. Allow camera and refresh.");
+} else {
+  $("live").textContent = "Camera needs localhost or an https link.";
+}
+
+// ---------- Load MediaPipe ----------
+async function loadModel() {
+  const base = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+  const vision = await import(base + "/vision_bundle.mjs");
+  const files = await vision.FilesetResolver.forVisionTasks(base + "/wasm");
+  const create = delegate => vision.HandLandmarker.createFromOptions(files, {
+    baseOptions: {
+      delegate,
+      modelAssetPath: "https://storage.googleapis.com/mediapipe-models/" +
+        "hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task"
+    },
+    runningMode: "VIDEO",
+    numHands: 1,
+    // Lower values find the hand more easily
+    minHandDetectionConfidence: 0.4,
+    minHandPresenceConfidence: 0.4,
+    minTrackingConfidence: 0.4
+  });
+  // Try the graphics chip first, otherwise use the processor
+  landmarker = await create("GPU").catch(() => create("CPU"));
+  $("ready").disabled = !joined;
+  requestAnimationFrame(detect);
+}
+loadModel().catch(e => $("live").textContent = "Hand model failed to load: " + e.message);
+
+// ---------- Count fingers using 3D points ----------
+function countNumber(p) {
+  const vec = (a, b) => [p[b].x - p[a].x, p[b].y - p[a].y, p[b].z - p[a].z];
+  const len = v => Math.hypot(...v);
+  // 1 = perfectly straight, small or negative = bent
+  const straight = (a, b, c) => {
+    const u = vec(a, b), v = vec(b, c);
+    return (u[0]*v[0] + u[1]*v[1] + u[2]*v[2]) / (len(u) * len(v));
+  };
+
+  let fingers = 0;
+  for (const [base, mid, tip] of [[5,6,8], [9,10,12], [13,14,16], [17,18,20]])
+    if (straight(base, mid, tip) > 0.5) fingers++;
+
+  // Thumb must be straight and away from the index finger
+  const thumb = straight(2, 3, 4) > 0.7 && len(vec(5, 4)) > len(vec(0, 9)) * 0.6;
+
+  if (thumb && fingers === 0) return 6;          // thumbs up
+  return fingers + (thumb ? 1 : 0);              // 0 to 5
+}
+
+// ---------- Draw the hand skeleton ----------
+const LINES = [[0,1,2,3,4], [0,5,6,7,8], [9,10,11,12], [13,14,15,16],
+               [0,17,18,19,20], [5,9,13,17]];
+function showHand(points) {
+  if (canvas.width !== video.videoWidth) {
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+  }
+  draw.clearRect(0, 0, canvas.width, canvas.height);
+  if (!points) return;
+  draw.strokeStyle = "lime";
+  draw.lineWidth = 3;
+  for (const line of LINES) {
+    draw.beginPath();
+    for (const i of line)
+      draw.lineTo(points[i].x * canvas.width, points[i].y * canvas.height);
+    draw.stroke();
+  }
+}
+
+// Most common value in a list
+const mostCommon = list =>
+  list.reduce((best, n) =>
+    list.filter(v => v === n).length > list.filter(v => v === best).length ? n : best, list[0]);
+
+// ---------- Live detection, once per new video frame ----------
+function detect() {
+  if (video.videoWidth && video.currentTime !== lastFrame) {
+    lastFrame = video.currentTime;
+    const t = performance.now();
+    const result = landmarker.detectForVideo(video, t);
+    const world = result.worldLandmarks[0];
+    history.push(world ? countNumber(world) : 0);
+    if (history.length > 5) history.shift();
+    current = mostCommon(history);               // stops flickering
+    showHand(result.landmarks[0]);
+    $("live").textContent = "Seeing: " + current + "  (" +
+      Math.round(performance.now() - t) + " ms)";
+  }
+  requestAnimationFrame(detect);
+}
+
+// ---------- Playing a ball ----------
+socket.on("countdown", async () => {
+  for (const n of [3, 2, 1]) {
+    $("info").textContent = n;
+    await sleep(500);
+  }
+  $("info").textContent = "SHOW!";
+  await sleep(400);
+  const readings = [];
+  for (let i = 0; i < 6; i++) {
+    if (current > 0) readings.push(current);     // ignore "no hand" moments
+    await sleep(70);
+  }
+  socket.emit("move", readings.length ? mostCommon(readings) : 0);
+});
+
+// ---------- Scores and winner ----------
+socket.on("state", s => {
+  $("info").textContent = s.message;
+  $("mine").textContent = s.you;
+  $("theirs").textContent = s.opponent;
+  $("score").textContent = s.over ? "Match over" :
+    `Innings ${s.innings} | You are ${s.role}`;
+
+  // At the end, the higher total wins
+  $("winner").textContent = !s.over ? "" :
+    s.you > s.opponent ? "🏆 YOU WIN!" :
+    s.you < s.opponent ? "Your friend wins!" : "It's a tie!";
+
+  $("ready").disabled = !landmarker;
+  $("ready").textContent = s.over ? "Rematch" : "Ready";
+});
+</script>
+</body>
+</html>

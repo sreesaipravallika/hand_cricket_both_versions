@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hand Cricket</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<h2>Hand Cricket</h2>
+
+<div id="setup">
+  <input id="name" placeholder="Your name" maxlength="15">
+  <label>Overs:
+    <select id="limit">
+      <option value="0">No limit</option>
+      <option value="6">6 balls</option>
+      <option value="12">12 balls</option>
+    </select>
+  </label>
+  <div>
+    <input id="room" placeholder="Room code">
+    <button id="friend" disabled>Play with friend</button>
+  </div>
+  <button id="computer" disabled>Play vs Computer</button>
+</div>
+
+<div id="board">
+  <div><span id="myName">You</span><b id="myScore">0</b></div>
+  <div><span id="theirName">Friend</span><b id="theirScore">0</b></div>
+</div>
+<div id="target"></div>
+<div id="winner"></div>
+
+<div id="cam">
+  <video id="video" autoplay playsinline muted></video>
+  <canvas id="draw"></canvas>
+  <div id="out">OUT!</div>
+</div>
+<p id="live">Loading hand model...</p>
+
+<h3 id="info">Connecting...</h3>
+<div id="moves" hidden><span id="myMove"></span> vs <span id="theirMove"></span></div>
+
+<div id="callButtons" hidden>
+  <button data-call="odd">Odd</button>
+  <button data-call="even">Even</button>
+</div>
+<div id="chooseButtons" hidden>
+  <button data-choose="bat">Bat</button>
+  <button data-choose="bowl">Bowl</button>
+</div>
+<button id="ready" hidden>Ready</button>
+
+<script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+<script src="/static/hand.js"></script>
+<script src="/static/game.js"></script>
+</body>
+</html>
